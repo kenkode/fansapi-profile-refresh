@@ -259,10 +259,10 @@ The same workload both times: 1 busy account (20 profiles × 5 refresh requests,
 | Profiles matching upstream exactly | 5 | **35 of 35** |
 | Profiles with a confirmed refresh | 0 | **35** |
 | Bad writes (429/500/wrong format saved as success) | **96 of 115** | 0 |
-| Upstream calls | 115 | 57 (duplicates dropped) |
-| Quiet accounts' queue wait, p50 | **50.0 s** | **6.6 s** |
-| Quiet accounts' queue wait, p95 | 50.7 s | 7.0 s |
-| Busy account's queue wait, p95 | 46.4 s | 6.1 s |
+| Upstream calls | 115 | 52 (duplicates dropped) |
+| Quiet accounts' queue wait, p50 | **50.0 s** | **10.1 s** |
+| Quiet accounts' queue wait, p95 | 50.7 s | 10.5 s |
+| Busy account's queue wait, p95 | 46.4 s | 8.8 s |
 
 With the broken job, every job showed DONE in the worker output, including the 96 that wrote bad data. That matches the brief: workers report completed jobs, but profiles show stale or empty data.
 
@@ -289,33 +289,34 @@ Queue wait before the first upstream call (ms):
 | profiles currently failing (last outcome)         | 0     |
 ```
 
-**Fixed run** (`profiles:report fixed-044545-pmcc`)
+**Fixed run** (`profiles:report fixed-060308-l7dt`, final run after the compare-and-set fix)
 
 ```
-Run fixed-044545-pmcc: 57 upstream attempts logged
+Run fixed-060308-l7dt: 52 upstream attempts logged
 | outcome            | attempts |
-| verified_unchanged | 24       |
-| rate_limited       | 18       |
-| updated            | 11       |
-| upstream_error     | 4        |
+| verified_unchanged | 23       |
+| rate_limited       | 12       |
+| updated            | 12       |
+| upstream_error     | 5        |
 
 Queue wait before the first upstream call (ms):
-| group          | jobs | p50  | p95  | max  |
-| busy account   | 17   | 3679 | 6057 | 6057 |
-| other accounts | 14   | 6593 | 7044 | 7044 |
+| group          | jobs | p50   | p95   | max   |
+| busy account   | 20   | 4974  | 8816  | 9245  |
+| other accounts | 15   | 10090 | 10498 | 10498 |
 
 | data check                                        | value |
 | profiles in run                                   | 35    |
 | profiles with likes = 0                           | 0     |
-| profiles matching upstream latest exactly         | 35    |
-| profiles behind or different from upstream        | 0     |
+| profiles matching upstream latest exactly         | 34    |
+| profiles behind or different from upstream        | 1     |
 | profiles with at least one confirmed refresh      | 35    |
 | "successful" refreshes the legacy handler claimed | 0     |
 |   of which were 429/500/wrong format (bad writes) | 0     |
 | profiles currently failing (last outcome)         | 0     |
 ```
 
-All 18 rate-limited and 4 upstream-error responses were retried after a random delay, and every profile then got a confirmed refresh. None of them overwrote data.
+All 12 rate-limited and 5 upstream-error responses were retried after a random delay, and every profile then got a confirmed refresh. None of them overwrote data. The jobs column adds up to 35, so every profile's first attempt was logged and no job crashed. The one "behind" profile last got an answer from the simulated lagging replica, which returned the revision already stored. That is correctly recorded as `verified_unchanged`, not as an update.
+
 
 **Screenshots**
 
@@ -350,6 +351,6 @@ Not run; see section 7. To run it, set `FANSAPI_DRIVER=fansapi`, `FANSAPI_KEY` a
 - The account limit is a fixed number. Weighted fairness (per-account queues, or priority for accounts that have waited longest) would be the next step.
 - **Developed on Windows.** Horizon needs the `pcntl` extension, which Windows doesn't have, so the workload ran on two `php artisan queue:work redis --queue=profiles` workers. `config/horizon.php` (a `profiles` supervisor, a long-wait alert at 60 s, a 64 MB memory cap, worker recycling) is set up for Linux/production, but I didn't run it here.
 - **The live fetch wasn't run** (no FansAPI key during the task). `FansApiProfileSource` calls the documented `GET /api/{account}/users/{username}` endpoint, and the parser already reads its `data.favoritedCount` shape, but this is untested against real responses.
-- **The random workload is random.** This fixed run happened to have no stale or invalid responses. Those cases are covered every time by the 9 incident cases (`incident:reproduce`, `IncidentRegressionTest`).
-- **Jobs failed with "database is locked" on SQLite with two workers** (first fixed runs: worker output showed `FAIL`; `laravel.log` showed `SQLSTATE[HY000]: General error: 5 database is locked` on the profile `UPDATE`). The refresh originally read and wrote the row inside one transaction (`lockForUpdate`, which SQLite ignores). In SQLite, the upgrade from a read lock to a write lock fails immediately instead of waiting, so `busy_timeout` didn't help, and setting `transaction_mode => IMMEDIATE` in config didn't stop it either. Nothing bad was written: the transaction rolled back and the job ran again, so every profile still ended with a confirmed refresh. **Fix:** I removed the transaction and made the write a single compare-and-set `UPDATE` (section 4). A single statement waits for the other writer instead of failing. Spotted because the report's first-attempt count (32) didn't match the profile count (35).
-- **The quiet accounts' 6.6 s wait** in the fixed run is mostly the queue still draining the busy account's first jobs, which were dispatched first. Per-account queues would cut it further.
+- **The random workload is random.** The fixed runs happened to have no `stale_ignored` or `invalid_response` outcomes. Those cases are covered every time by the 9 incident cases (`incident:reproduce`, `IncidentRegressionTest`).
+- **Jobs failed with "database is locked" on SQLite with two workers** (first fixed runs: worker output showed `FAIL`; `laravel.log` showed `SQLSTATE[HY000]: General error: 5 database is locked` on the profile `UPDATE`). The refresh originally read and wrote the row inside one transaction (`lockForUpdate`, which SQLite ignores). In SQLite, the upgrade from a read lock to a write lock fails immediately instead of waiting, so `busy_timeout` didn't help, and setting `transaction_mode => IMMEDIATE` in config didn't stop it either. Nothing bad was written: the transaction rolled back and the job ran again, so every profile still ended with a confirmed refresh. **Fix:** I removed the transaction and made the write a single compare-and-set `UPDATE` (section 4). A single statement waits for the other writer instead of failing. Spotted because the report's first-attempt count (32) didn't match the profile count (35). After the fix, the final run logged first attempts for all 35 profiles.
+- **Fairness with only two workers is limited.** In the final run the quiet accounts waited about 10 s (p50): 5 times better than the broken run's 50 s, but still longer than the busy account. The per-account limit is 2 and there were only 2 workers, so the busy account could still use both while its jobs sat at the front of the queue. With more workers than the limit (production Horizon has up to 10), or `PROFILE_PER_ACCOUNT_CONCURRENCY=1` on a two-worker machine, the quiet accounts get a free worker straight away. Per-account queues, or picking the account that has waited longest, would be the next step.
