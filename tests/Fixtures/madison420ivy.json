@@ -1,0 +1,12 @@
+{
+    "_note": "Offline sample in the FansAPI response shape, used when FANSAPI_DRIVER=fixture. Not live data. Replace with a real response: php artisan profiles:fetch with FANSAPI_DRIVER=fansapi, then copy profiles.raw_payload here.",
+    "data": {
+        "id": 1,
+        "username": "madison420ivy",
+        "name": "Sample profile",
+        "favoritedCount": 120000,
+        "postsCount": 0,
+        "photosCount": 0,
+        "videosCount": 0
+    }
+}
