@@ -113,13 +113,17 @@ class RunWorkload extends Command
     {
         SimulatedProfileSource::reset();
 
-        // Clear unique-job locks and attempt counters left by a previous run.
-        Cache::flush();
+        // Release the unique-job locks left by a previous run, one per profile.
+        // Not Cache::flush(): that would also wipe queue:restart's marker and stop every running worker.
+        Profile::query()->select('id')->lazyById(500)->each(function (Profile $p) {
+            Cache::lock('laravel_unique_job:'.RefreshProfileJob::class.':'.$p->id)->forceRelease();
+        });
+        // Attempt counters are keyed by job UUID, so new jobs never reuse old counters.
 
         $queue = config('fansapi.refresh.queue');
         Redis::connection(config('queue.connections.redis.connection', 'default'))
             ->del("queues:{$queue}", "queues:{$queue}:delayed", "queues:{$queue}:reserved");
 
-        $this->line('Reset: simulated upstream, cache locks and the profiles queue cleared; profiles set back to 120,000 likes / revision 10.');
+        $this->line('Reset: simulated upstream, unique-job locks and the profiles queue cleared; profiles set back to 120,000 likes / revision 10.');
     }
 }
